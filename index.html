@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotify XENEON</title>
+<style>
+  * { box-sizing:border-box; margin:0; padding:0 }
+  body { height:100vh; overflow:hidden; background:linear-gradient(160deg,#1c2b22,#0b0b0b 60%);
+         color:#fff; font-family:"Segoe UI",sans-serif; user-select:none }
+  button { background:none; border:0; color:inherit; font:inherit; cursor:pointer; touch-action:manipulation }
+  .screen { display:none; height:100vh; padding:3vh 4vw; flex-direction:column }
+  .screen.on { display:flex }
+  .center { align-items:center; justify-content:center; text-align:center; gap:20px }
+  .green { background:#1db954; color:#000; font-weight:700; border-radius:40px; padding:16px 32px; font-size:22px }
+  textarea { width:100%; height:130px; background:#222; color:#fff; border:0; padding:10px; border-radius:8px }
+  header { display:flex; justify-content:space-between; align-items:center; color:#1db954; font-weight:700; font-size:22px }
+  header button { background:#ffffff18; color:#fff; border-radius:30px; padding:10px 22px; font-size:19px }
+  .now { flex:1; min-height:0; display:flex; align-items:center; gap:4vw }
+  #cover { width:34vh; height:34vh; border-radius:14px; object-fit:cover; background:#222; flex:none }
+  .info { min-width:0; flex:1 }
+  #title,#artist { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  #title { font-size:6vh; font-weight:700 }
+  #artist { font-size:4vh; color:#b3b3b3; margin-top:1vh }
+  canvas { width:100%; height:14vh; flex:none }
+  #bar { padding:2vh 0; cursor:pointer }
+  #track { height:6px; background:#ffffff25; border-radius:3px }
+  #fill { height:100%; width:0; background:#1db954; border-radius:3px }
+  .times { display:flex; justify-content:space-between; color:#999; font-size:16px }
+  .controls { display:flex; justify-content:center; align-items:center; gap:8vw; padding-top:1vh }
+  .controls button { width:12vh; height:12vh; display:grid; place-items:center; border-radius:50% }
+  .controls svg { width:55%; height:55%; fill:currentColor }
+  #toggle { background:#1db954; color:#000; width:15vh; height:15vh }
+  #list { overflow-y:auto; flex:1; margin-top:2vh }
+  .item { display:flex; align-items:center; gap:18px; width:100%; text-align:left; padding:10px; font-size:22px; border-radius:10px }
+  .item:active { background:#ffffff18 }
+  .item img { width:64px; height:64px; border-radius:6px; object-fit:cover }
+  #msg { position:fixed; bottom:8px; left:5%; right:5%; background:#b3261e; padding:10px; border-radius:8px; text-align:center; display:none }
+</style>
+</head>
+<body>
+
+<section class="screen center" id="login">
+  <h1>Spotify × XENEON</h1>
+  <p id="loginText"></p>
+  <button class="green" id="connect">Se connecter à Spotify</button>
+</section>
+
+<section class="screen center" id="setup">
+  <h2>Connexion réussie ✅</h2>
+  <p>Copiez ce code dans le widget iFrame d'iCUE. Ne le partagez pas.</p>
+  <textarea id="code" readonly></textarea>
+  <button class="green" id="copy">Copier</button>
+</section>
+
+<section class="screen" id="player">
+  <header><span>● Spotify</span><button id="openList">☰ Playlists</button></header>
+  <div class="now">
+    <img id="cover" alt="">
+    <div class="info">
+      <div id="title">Aucune lecture</div>
+      <div id="artist">Choisissez une playlist</div>
+    </div>
+  </div>
+  <canvas id="eq"></canvas>
+  <div id="bar"><div id="track"><div id="fill"></div></div></div>
+  <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+  <div class="controls">
+    <button id="prev" aria-label="Précédent"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+    <button id="toggle" aria-label="Lecture / Pause"><svg viewBox="0 0 24 24"><path id="icon" d="M7 4l13 8-13 8z"/></svg></button>
+    <button id="next" aria-label="Suivant"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg></button>
+  </div>
+</section>
+
+<section class="screen" id="playlists">
+  <header><span>Mes playlists</span><button id="back">← Retour</button></header>
+  <div id="list"></div>
+</section>
+<div id="msg"></div>
+
+<script>
+const CLIENT_ID = "COLLEZ_VOTRE_CLIENT_ID_ICI";
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative";
+const $ = id => document.getElementById(id);
+const store = localStorage;
+let access = null, expires = 0, refreshing = null;
+let playing = false, progress = 0, duration = 0, stamp = Date.now(), wait = 0;
+
+const show = id => document.querySelectorAll(".screen").forEach(s => s.classList.toggle("on", s.id === id));
+function toast(t) {
+  $("msg").textContent = t; $("msg").style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => $("msg").style.display = "none", 4000);
+}
+
+/* ---------- Connexion (OAuth PKCE) ---------- */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"");
+
+async function login() {
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(64)));
+  store.setItem("verifier", verifier);
+  const challenge = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  location.href = "https://accounts.spotify.com/authorize?" + new URLSearchParams({
+    client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT,
+    scope: SCOPES, code_challenge_method: "S256", code_challenge: challenge });
+}
+
+async function tokenRequest(params) {
+  const r = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST", body: new URLSearchParams({ client_id: CLIENT_ID, ...params }) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+function refresh() {
+  refreshing ??= tokenRequest({ grant_type: "refresh_token", refresh_token: store.getItem("rt") })
+    .then(d => {
+      access = d.access_token; expires = Date.now() + (d.expires_in - 60) * 1000;
+      if (d.refresh_token) store.setItem("rt", d.refresh_token);
+    })
+    .catch(e => {
+      if (e.message === "invalid_grant") {
+        store.removeItem("rt"); showLogin();
+      }
+      throw e;
+    })
+    .finally(() => refreshing = null);
+  return refreshing;
+}
+
+/* ---------- API Spotify ---------- */
+async function api(path, method = "GET", body) {
+  if (Date.now() > expires) await refresh();
+  const r = await fetch("https://api.spotify.com/v1" + path, {
+    method, headers: { Authorization: "Bearer " + access },
+    body: body && JSON.stringify(body) });
+  if (r.status === 429) wait = Date.now() + (+r.headers.get("Retry-After") || 10) * 1000;
+  if (r.status === 401) expires = 0;
+  if (!r.ok) {
+    const e = new Error("Erreur Spotify " + r.status); e.status = r.status; throw e;
+  }
+  const text = await r.text();
+  try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+async function command(path, method, body) {
+  try {
+    try { await api(path, method, body); }
+    catch (e) {
+      if (e.status !== 404) throw e;          // aucun appareil actif
+      const { devices } = await api("/me/player/devices");
+      const d = devices.find(x => x.type === "Computer") || devices[0];
+      if (!d) throw new Error("Ouvrez Spotify sur votre PC.");
+      await api(path + (path.includes("?") ? "&" : "?") + "device_id=" + d.id, method, body);
+    }
+    setTimeout(update, 600);
+  } catch (e) { toast(e.message); }
+}
+
+function setPlaying(p) {
+  playing = p;
+  $("icon").setAttribute("d", p ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4l13 8-13 8z");
+}
+
+async function update() {
+  if (!store.getItem("rt") || Date.now() < wait) return;
+  try {
+    const s = await api("/me/player");
+    if (!s || !s.item) { setPlaying(false); return; }
+    const t = s.item;
+    $("title").textContent = t.name;
+    $("artist").textContent = t.artists?.map(a => a.name).join(", ") || t.show?.name || "";
+    const img = (t.album?.images || t.images)?.[0]?.url;
+    if (img) $("cover").src = img;
+    progress = s.progress_ms; duration = t.duration_ms; stamp = Date.now();
+    setPlaying(s.is_playing);
+  } catch (e) { toast(e.message); }
+}
+
+async function loadPlaylists() {
+  show("playlists");
+  $("list").textContent = "Chargement…";
+  try {
+    let all = [], offset = 0, page;
+    do {
+      page = await api("/me/playlists?limit=50&offset=" + offset);
+      all.push(...page.items.filter(Boolean)); offset += 50;
+    } while (page.next);
+    $("list").textContent = "";
+    for (const p of all) {
+      const b = document.createElement("button"); b.className = "item";
+      const i = document.createElement("img"); i.src = p.images?.[0]?.url || ""; i.alt = "";
+      const n = document.createElement("span"); n.textContent = p.name;
+      b.append(i, n);
+      b.onclick = () => { show("player"); command("/me/player/play", "PUT", { context_uri: p.uri }); };
+      $("list").append(b);
+    }
+  } catch (e) { $("list").textContent = e.message; }
+}
+
+/* ---------- Boutons ---------- */
+$("connect").onclick = login;
+$("openList").onclick = loadPlaylists;
+$("back").onclick = () => show("player");
+$("prev").onclick = () => command("/me/player/previous", "POST");
+$("next").onclick = () => command("/me/player/next", "POST");
+$("toggle").onclick = () => command("/me/player/" + (playing ? "pause" : "play"), "PUT");
+$("bar").onclick = e => {
+  if (!duration) return;
+  const r = $("bar").getBoundingClientRect();
+  command("/me/player/seek?position_ms=" + Math.floor((e.clientX - r.left) / r.width * duration), "PUT");
+};
+$("copy").onclick = () => {
+  $("code").select();
+  document.execCommand("copy");
+  toast("Code copié");
+};
+
+/* ---------- Équaliseur et progression ---------- */
+const cv = $("eq"), ctx = cv.getContext("2d");
+const levels = Array(64).fill(.04);
+const fmt = ms => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+
+function draw(time) {
+  if (cv.width !== cv.clientWidth) cv.width = cv.clientWidth;
+  if (cv.height !== cv.clientHeight) cv.height = cv.clientHeight;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const w = cv.width / levels.length;
+  ctx.fillStyle = "#1db954";
+  levels.forEach((v, i) => {
+    const target = playing
+      ? .12 + .8 * Math.abs(Math.sin(time / 260 + i * .55) * Math.sin(time / 410 + i * .23)) * (1 - i / 110)
+      : .04;
+    levels[i] += (target - v) * .2;
+    const h = levels[i] * cv.height;
+    ctx.fillRect(i * w, cv.height - h, w * .5, h);
+  });
+  const now = Math.min(duration, progress + (playing ? Date.now() - stamp : 0));
+  $("fill").style.width = (duration ? now / duration * 100 : 0) + "%";
+  $("cur").textContent = fmt(now); $("dur").textContent = fmt(duration);
+  requestAnimationFrame(draw);
+}
+
+/* ---------- Démarrage ---------- */
+function showLogin() {
+  const inFrame = window !== window.top;
+  $("loginText").textContent = inFrame
+    ? "Ouvrez cette page dans votre navigateur pour obtenir un nouveau code widget." : "";
+  $("connect").style.display = inFrame ? "none" : "";
+  show("login");
+}
+
+async function start() {
+  const seed = new URLSearchParams(location.hash.slice(1)).get("rt");
+  if (seed && seed !== store.getItem("seed")) {
+    store.setItem("seed", seed); store.setItem("rt", seed);
+  }
+  const code = new URLSearchParams(location.search).get("code");
+  if (code) {
+    try {
+      const d = await tokenRequest({ grant_type: "authorization_code", code,
+        redirect_uri: REDIRECT, code_verifier: store.getItem("verifier") });
+      history.replaceState(null, "", REDIRECT);
+      $("code").value = `<iframe src="${REDIRECT}#rt=${d.refresh_token}" width="100%" height="100%" style="border:0"></iframe>`;
+      show("setup");
+    } catch (e) { showLogin(); toast("Échec : " + e.message); }
+    return;
+  }
+  if (!store.getItem("rt")) return showLogin();
+  show("player"); update(); setInterval(update, 3000); requestAnimationFrame(draw);
+}
+start();
+</script>
+</body>
+</html>
