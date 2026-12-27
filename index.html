@@ -14,8 +14,10 @@
   .center { align-items:center; justify-content:center; text-align:center; gap:20px }
   .green { background:#1db954; color:#000; font-weight:700; border-radius:40px; padding:16px 32px; font-size:22px }
   textarea { width:100%; height:130px; background:#222; color:#fff; border:0; padding:10px; border-radius:8px }
-  header { display:flex; justify-content:space-between; align-items:center; color:#1db954; font-weight:700; font-size:22px }
-  header button { background:#ffffff18; color:#fff; border-radius:30px; padding:10px 22px; font-size:19px }
+  header { display:flex; justify-content:space-between; align-items:center; gap:10px; color:#1db954; font-weight:700; font-size:22px }
+  header span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  header button { background:#ffffff18; color:#fff; border-radius:30px; padding:10px 16px; font-size:18px; white-space:nowrap }
+  .tabs { display:flex; gap:8px }
   .now { flex:1; min-height:0; display:flex; align-items:center; gap:4vw }
   #cover { width:34vh; height:34vh; border-radius:14px; object-fit:cover; background:#222; flex:none }
   .info { min-width:0; flex:1 }
@@ -34,7 +36,8 @@
   #list { overflow-y:auto; flex:1; margin-top:2vh }
   .item { display:flex; align-items:center; gap:18px; width:100%; text-align:left; padding:10px; font-size:22px; border-radius:10px }
   .item:active { background:#ffffff18 }
-  .item img { width:64px; height:64px; border-radius:6px; object-fit:cover }
+  .item img { width:64px; height:64px; border-radius:6px; object-fit:cover; flex:none }
+  .item small { display:block; color:#999; font-size:16px }
   #msg { position:fixed; bottom:8px; left:5%; right:5%; background:#b3261e; padding:10px; border-radius:8px; text-align:center; display:none }
 </style>
 </head>
@@ -54,12 +57,16 @@
 </section>
 
 <section class="screen" id="player">
-  <header><span>● Spotify</span><button id="openList">☰ Playlists</button></header>
+  <header><span>● Spotify</span><div class="tabs">
+    <button id="openList">Playlists</button>
+    <button id="openShows">Podcasts</button>
+    <button id="openEpisodes">Vos épisodes</button>
+  </div></header>
   <div class="now">
     <img id="cover" alt="">
     <div class="info">
       <div id="title">Aucune lecture</div>
-      <div id="artist">Choisissez une playlist</div>
+      <div id="artist">Choisissez une playlist ou un podcast</div>
     </div>
   </div>
   <canvas id="eq"></canvas>
@@ -73,7 +80,7 @@
 </section>
 
 <section class="screen" id="playlists">
-  <header><span>Mes playlists</span><button id="back">← Retour</button></header>
+  <header><span id="listTitle"></span><button id="back">← Retour</button></header>
   <div id="list"></div>
 </section>
 <div id="msg"></div>
@@ -81,7 +88,7 @@
 <script>
 const CLIENT_ID = "3ec8a64010534dab8c8e49b218a76432";
 const REDIRECT = location.origin + location.pathname;
-const SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative";
+const SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read user-read-playback-position";
 const $ = id => document.getElementById(id);
 const store = localStorage;
 let access = null, expires = 0, refreshing = null;
@@ -167,11 +174,12 @@ function setPlaying(p) {
 async function update() {
   if (!store.getItem("rt") || Date.now() < wait) return;
   try {
-    const s = await api("/me/player");
+    const s = await api("/me/player?additional_types=episode");
     if (!s || !s.item) { setPlaying(false); return; }
     const t = s.item;
     $("title").textContent = t.name;
-    $("artist").textContent = t.artists?.map(a => a.name).join(", ") || t.show?.name || "";
+    const who = t.artists?.map(a => a.name).join(", ") || t.show?.name || "";
+    $("artist").textContent = who + (s.device ? " · " + s.device.name : "");
     const img = (t.album?.images || t.images)?.[0]?.url;
     if (img) $("cover").src = img;
     progress = s.progress_ms; duration = t.duration_ms; stamp = Date.now();
@@ -179,31 +187,81 @@ async function update() {
   } catch (e) { toast(e.message); }
 }
 
-async function loadPlaylists() {
+/* ---------- Playlists, podcasts, épisodes ---------- */
+async function allItems(path) {
+  let all = [], offset = 0, page;
+  do {
+    page = await api(path + "?limit=50&offset=" + offset);
+    all.push(...page.items.filter(Boolean)); offset += 50;
+  } while (page.next);
+  return all;
+}
+
+let request = 0;
+async function openList(title, loader) {
+  const id = ++request;
   show("playlists");
+  $("listTitle").textContent = title;
   $("list").textContent = "Chargement…";
   try {
-    let all = [], offset = 0, page;
-    do {
-      page = await api("/me/playlists?limit=50&offset=" + offset);
-      all.push(...page.items.filter(Boolean)); offset += 50;
-    } while (page.next);
-    $("list").textContent = "";
-    for (const p of all) {
+    const rows = await loader();
+    if (id !== request) return;
+    $("list").textContent = rows.length ? "" : "Rien à afficher.";
+    $("list").scrollTop = 0;
+    for (const row of rows) {
       const b = document.createElement("button"); b.className = "item";
-      const i = document.createElement("img"); i.src = p.images?.[0]?.url || ""; i.alt = "";
-      const n = document.createElement("span"); n.textContent = p.name;
+      const i = document.createElement("img"); i.src = row.img || ""; i.alt = "";
+      const n = document.createElement("span"); n.textContent = row.name;
+      if (row.sub) {
+        const s = document.createElement("small"); s.textContent = row.sub; n.append(s);
+      }
       b.append(i, n);
-      b.onclick = () => { show("player"); command("/me/player/play", "PUT", { context_uri: p.uri }); };
+      b.onclick = row.action;
       $("list").append(b);
     }
-  } catch (e) { $("list").textContent = e.message; }
+  } catch (e) {
+    if (id === request) $("list").textContent =
+      e.status === 403 ? "Accès refusé : reconnectez le widget." : e.message;
+  }
 }
+
+function play(body) {
+  show("player");
+  command("/me/player/play", "PUT", body);
+}
+
+const episodeRows = eps => eps.map((ep, i) => {
+  const r = ep.resume_point || {};
+  const pos = r.fully_played ? 0 : r.resume_position_ms || 0;
+  const sub = r.fully_played ? "✓ Terminé"
+    : pos ? "En cours · reste " + Math.ceil((ep.duration_ms - pos) / 60000) + " min"
+    : Math.round(ep.duration_ms / 60000) + " min";
+  return { name: ep.name, sub, img: ep.images?.[0]?.url,
+    action: () => play({ uris: eps.slice(i, i + 50).map(e => e.uri), position_ms: pos }) };
+});
+
+const loadPlaylists = () => openList("Mes playlists", async () =>
+  (await allItems("/me/playlists")).map(p => ({
+    name: p.name, img: p.images?.[0]?.url,
+    action: () => play({ context_uri: p.uri }) })));
+
+const loadShows = () => openList("Podcasts", async () =>
+  (await allItems("/me/shows")).map(({ show: p }) => ({
+    name: p.name, img: p.images?.[0]?.url,
+    action: () => openList(p.name, async () => {
+      const page = await api("/shows/" + p.id + "/episodes?limit=50");
+      return episodeRows(page.items.filter(Boolean));
+    }) })));
+
+const loadEpisodes = () => openList("Vos épisodes", async () =>
+  episodeRows((await allItems("/me/episodes")).map(x => x.episode).filter(Boolean)));
 
 /* ---------- Boutons ---------- */
 $("connect").onclick = login;
 $("openList").onclick = loadPlaylists;
-$("back").onclick = () => show("player");
+$("openShows").onclick = loadShows;
+$("openEpisodes").onclick = loadEpisodes;
+$("back").onclick = () => { request++; show("player"); };
 $("prev").onclick = () => command("/me/player/previous", "POST");
 $("next").onclick = () => command("/me/player/next", "POST");
 $("toggle").onclick = () => command("/me/player/" + (playing ? "pause" : "play"), "PUT");
@@ -268,7 +326,8 @@ async function start() {
     } catch (e) { showLogin(); toast("Échec : " + e.message); }
     return;
   }
-  if (!store.getItem("rt")) return showLogin();
+  // Ouvert directement dans le navigateur : toujours proposer la connexion
+  if (!store.getItem("rt") || (!seed && window === window.top)) return showLogin();
   show("player"); update(); setInterval(update, 3000); requestAnimationFrame(draw);
 }
 start();
